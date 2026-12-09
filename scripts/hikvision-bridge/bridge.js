@@ -127,8 +127,9 @@ const LOCK_FILE = path.join(__dirname, '.bridge.lock');
 const EXIT_ALREADY_RUNNING = 3;
 
 const HR_APIS = {
-  'spmhr.cyberneticde.site': 'https://apispmhr.cyberneticde.site',
-  'apispmhr.cyberneticde.site': 'https://apispmhr.cyberneticde.site',
+  'spmhr.cyberneticde.site': 'https://apispmhr.insourceit.cc',
+  'apispmhr.cyberneticde.site': 'https://apispmhr.insourceit.cc',
+  'apispmhr.insourceit.cc': 'https://apispmhr.insourceit.cc',
   'jcfood.cyberneticde.site': 'https://apijcfood.cyberneticde.site',
   'apijcfood.cyberneticde.site': 'https://apijcfood.cyberneticde.site',
   'urbanhr.cyberneticde.site': 'https://apiurbanhr.cyberneticde.site',
@@ -183,11 +184,12 @@ function usesIndexPhp(urlStr) {
 
 function isCyberneticHost(urlStr) {
   try {
-    return new URL(String(urlStr).includes('://') ? urlStr : `https://${urlStr}`)
-      .hostname.toLowerCase()
-      .endsWith('cyberneticde.site');
+    const host = new URL(String(urlStr).includes('://') ? urlStr : `https://${urlStr}`)
+      .hostname.toLowerCase();
+    return host.endsWith('cyberneticde.site') || host === 'apispmhr.insourceit.cc';
   } catch {
-    return /cyberneticde\.site/i.test(String(urlStr || ''));
+    return /cyberneticde\.site/i.test(String(urlStr || ''))
+      || /apispmhr\.insourceit\.cc/i.test(String(urlStr || ''));
   }
 }
 

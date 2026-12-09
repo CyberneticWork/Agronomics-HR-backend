@@ -127,7 +127,7 @@ class HikvisionDevice extends Model
         $base = rtrim((string) config('app.url'), '/');
         $origin = preg_replace('#/index\.php$#i', '', $base) ?: $base;
         $host = strtolower((string) (parse_url($origin, PHP_URL_HOST) ?: ''));
-        if ($host !== '' && str_contains($host, 'cyberneticde.site')) {
+        if ($host !== '' && (str_contains($host, 'cyberneticde.site') || $host === 'apispmhr.insourceit.cc')) {
             return $origin.'/index.php';
         }
 
