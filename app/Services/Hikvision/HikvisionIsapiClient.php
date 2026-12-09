@@ -126,10 +126,13 @@ class HikvisionIsapiClient
         $events = [];
         $seen = [];
         $errors = [];
+        $incomplete = false;
+        $sawSuccessfulPage = false;
 
         foreach ($queries as $q) {
             $position = 0;
-            for ($page = 0; $page < 20; $page++) {
+            // 30 rows per page; 300 pages = 9,000 events per event type (was 600 — long ranges lost later dates).
+            for ($page = 0; $page < 300; $page++) {
                 $result = $this->fetchAccessEvents(
                     $device,
                     $startTime,
@@ -142,8 +145,14 @@ class HikvisionIsapiClient
 
                 if (!$result['ok']) {
                     $errors[] = $result['message'] ?? 'AcsEvent query failed';
+                    // A later page failing would drop the rest of the range (events are oldest-first).
+                    if ($page > 0) {
+                        $incomplete = true;
+                    }
                     break;
                 }
+
+                $sawSuccessfulPage = true;
 
                 $rows = $result['events'] ?? [];
                 foreach ($rows as $ev) {
@@ -161,7 +170,13 @@ class HikvisionIsapiClient
 
                 $num = (int) ($result['num_of_matches'] ?? count($rows));
                 $total = (int) ($result['total_matches'] ?? 0);
-                if (!$rows || ($result['response_status'] ?? '') === 'NO MATCH' || ($position + $num) >= $total) {
+                $status = strtoupper((string) ($result['response_status'] ?? ''));
+                if (!$rows || $status === 'NO MATCH') {
+                    break;
+                }
+                // Some firmwares report totalMatches = 0 and only say "MORE" — never stop early on that.
+                $hasMore = $status === 'MORE' || ($total > 0 && ($position + $num) < $total);
+                if (!$hasMore) {
                     break;
                 }
                 $position += max($num, 1);
@@ -174,13 +189,18 @@ class HikvisionIsapiClient
             return $ta <=> $tb;
         });
 
+        $uniqueErrors = array_values(array_unique($errors));
+        // Mid-range HTTP failures, or a pull where every page failed, must not look like a complete sync.
+        $failed = $incomplete || ($uniqueErrors !== [] && !$sawSuccessfulPage);
+
         return [
-            'ok' => true,
+            'ok' => !$failed,
             'mode' => 'lan',
             'lan_mode' => true,
             'events' => $events,
             'raw_events' => count($events),
-            'errors' => array_values(array_unique($errors)),
+            'errors' => $uniqueErrors,
+            'message' => $failed ? implode('; ', array_slice($uniqueErrors, 0, 3)) : null,
         ];
     }
 

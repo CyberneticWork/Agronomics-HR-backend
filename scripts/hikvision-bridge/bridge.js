@@ -521,7 +521,7 @@ function deviceBase() {
   return String(process.env.HIKVISION_DEVICE_BASE || `${scheme}://${DEVICE_IP}:${port}`).replace(/\/$/, '');
 }
 
-async function fetchDeviceEvents(from, to, maxPages = 20) {
+async function fetchDeviceEvents(from, to, maxPages = 300) {
   const url = `${deviceBase()}/ISAPI/AccessControl/AcsEvent?format=json`;
   const queries = [
     { major: 5, minor: 38 },
@@ -532,6 +532,8 @@ async function fetchDeviceEvents(from, to, maxPages = 20) {
   ];
 
   const bySerial = new Map();
+  let sawSuccessfulPage = false;
+  let firstPageError = null;
   for (const q of queries) {
     let position = 0;
     for (let page = 0; page < maxPages; page += 1) {
@@ -552,9 +554,16 @@ async function fetchDeviceEvents(from, to, maxPages = 20) {
         searchBody,
       );
       if (res.status < 200 || res.status >= 300) {
-        console.log(`[bridge] AcsEvent major=${q.major} minor=${q.minor} → HTTP ${res.status}: ${res.text.slice(0, 120)}`);
+        const detail = `AcsEvent major=${q.major} minor=${q.minor} → HTTP ${res.status}: ${String(res.text || '').slice(0, 120)}`;
+        console.error(`[bridge] ${detail}`);
+        // A later page failing would drop the rest of the range (events are oldest-first).
+        if (page > 0) {
+          throw new Error(detail);
+        }
+        firstPageError = firstPageError || new Error(detail);
         break;
       }
+      sawSuccessfulPage = true;
       const acs = res.json?.AcsEvent || {};
       const list = acs.InfoList;
       const rows = !list ? [] : Array.isArray(list) ? list : [list];
@@ -564,9 +573,17 @@ async function fetchDeviceEvents(from, to, maxPages = 20) {
       }
       const num = Number(acs.numOfMatches || rows.length || 0);
       const total = Number(acs.totalMatches || 0);
-      if (!rows.length || position + num >= total || acs.responseStatusStrg === 'NO MATCH') break;
-      position += num;
+      const status = String(acs.responseStatusStrg || '').toUpperCase();
+      if (!rows.length || status === 'NO MATCH') break;
+      // Some firmwares report totalMatches = 0 and only say "MORE" — never stop early on that
+      // (stopping there is what made later punches / dates go missing).
+      const hasMore = status === 'MORE' || (total > 0 && position + num < total);
+      if (!hasMore) break;
+      position += Math.max(num, 1);
     }
+  }
+  if (!sawSuccessfulPage && firstPageError) {
+    throw firstPageError;
   }
   return Array.from(bySerial.values());
 }
@@ -727,7 +744,7 @@ async function syncDays(fromDay, toDay, label, force) {
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    const r = await postEvents(await fetchDeviceEvents(day, next, 200), postedKeys, force);
+    const r = await postEvents(await fetchDeviceEvents(day, next, 300), postedKeys, force);
     if (r.raw || force) {
       console.log(`[bridge] ${label} ${ymd(day)}: device punches ${r.raw}, sent ${r.sent}, imported ${r.imported}, already in HR/skipped ${r.skipped}`);
     }
@@ -814,7 +831,7 @@ async function reportUsers(fromDay, toDay) {
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    for (const ev of await fetchDeviceEvents(day, next, 200)) {
+    for (const ev of await fetchDeviceEvents(day, next, 300)) {
       const mapped = mapEvent(ev);
       if (!mapped) continue;
       const u = users.get(mapped.employeeNo) || { name: '', punches: 0, days: new Set() };
@@ -932,7 +949,11 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  console.error('[bridge] fatal:', e.message || e);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((e) => {
+    console.error('[bridge] fatal:', e.message || e);
+    process.exit(1);
+  });
+}
+
+module.exports = { fetchDeviceEvents };
