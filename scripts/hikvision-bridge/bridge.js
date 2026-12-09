@@ -742,7 +742,7 @@ async function postEvents(rawEvents, postedKeys, force = false) {
     punches.push({ ...mapped, _key: key });
   }
 
-  const summary = { raw: rawEvents.length, sent: punches.length, imported: 0, skipped: 0, errors: [], sample: '' };
+  const summary = { raw: rawEvents.length, sent: punches.length, imported: 0, skipped: 0, unrostered: 0, errors: [], sample: '' };
   summary.sample = punches
     .slice(0, 3)
     .map((p) => `${p.employeeNo} ${p.date} ${p.time}`)
@@ -753,6 +753,7 @@ async function postEvents(rawEvents, postedKeys, force = false) {
     for (const p of chunk) postedKeys.add(p._key);
     summary.imported += Number(result?.imported || 0);
     summary.skipped += Number(result?.skipped || 0);
+    summary.unrostered += Number(result?.unrostered || 0);
     summary.errors.push(...(Array.isArray(result?.errors) ? result.errors : []));
   }
   return summary;
@@ -783,7 +784,7 @@ async function tick() {
     return;
   }
   console.log(`[bridge] Posted ${r.sent} punch(es) to ${CLOUD_PUNCHES_URL}. Sample: ${r.sample}`);
-  console.log(`[bridge] Cloud result: imported ${r.imported}, skipped ${r.skipped}${r.errors.length ? `, errors: ${r.errors.slice(0, 3).join('; ')}` : ''}`);
+  console.log(`[bridge] Cloud result: imported ${r.imported}, skipped ${r.skipped}, unrostered ${r.unrostered || 0}${r.errors.length ? `, errors: ${r.errors.slice(0, 3).join('; ')}` : ''}`);
 }
 
 function ymd(d) {
@@ -800,7 +801,7 @@ async function syncDays(fromDay, toDay, label, force) {
   if (!(await deviceReady())) return null;
 
   const postedKeys = new Set(loadState().postedKeys || []);
-  const totals = { raw: 0, sent: 0, imported: 0, skipped: 0 };
+  const totals = { raw: 0, sent: 0, imported: 0, skipped: 0, unrostered: 0 };
   const errors = new Set();
   let day = new Date(fromDay.getFullYear(), fromDay.getMonth(), fromDay.getDate());
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
@@ -810,7 +811,7 @@ async function syncDays(fromDay, toDay, label, force) {
     if (dayEvents.truncated) errors.add(dayEvents.truncated);
     const r = await postEvents(dayEvents, postedKeys, force);
     if (r.raw || force) {
-      console.log(`[bridge] ${label} ${ymd(day)}: device punches ${r.raw}, sent ${r.sent}, imported ${r.imported}, already in HR/skipped ${r.skipped}`);
+      console.log(`[bridge] ${label} ${ymd(day)}: device punches ${r.raw}, sent ${r.sent}, imported ${r.imported}, already in HR/skipped ${r.skipped}, unrostered ${r.unrostered || 0}`);
     }
     r.errors.forEach((e) => errors.add(e));
     for (const k of Object.keys(totals)) totals[k] += r[k];
@@ -819,7 +820,7 @@ async function syncDays(fromDay, toDay, label, force) {
     }
     day = next;
   }
-  console.log(`[bridge] ${label} ${ymd(fromDay)} → ${ymd(toDay)} done: device punches ${totals.raw}, sent ${totals.sent}, imported ${totals.imported}, already in HR/skipped ${totals.skipped}`);
+  console.log(`[bridge] ${label} ${ymd(fromDay)} → ${ymd(toDay)} done: device punches ${totals.raw}, sent ${totals.sent}, imported ${totals.imported}, already in HR/skipped ${totals.skipped}, unrostered ${totals.unrostered || 0}`);
   if (errors.size) {
     console.log(`[bridge] ${label} server messages: ${Array.from(errors).slice(0, 10).join('; ')}`);
   }
@@ -875,7 +876,8 @@ async function runQueuedSyncs() {
         device_punches: r.sent,
         imported: r.imported,
         skipped: r.skipped,
-        message: `Device punches ${r.sent}: ${r.imported} new, ${r.skipped} already in HR or rejected.`,
+        unrostered: r.unrostered || 0,
+        message: `Device punches ${r.sent}: ${r.imported} new, ${r.skipped} already in HR or rejected, ${r.unrostered || 0} kept (no roster).`,
         errors: r.errors.slice(0, 50).map((e) => String(e).slice(0, 500)),
       });
     } catch (e) {

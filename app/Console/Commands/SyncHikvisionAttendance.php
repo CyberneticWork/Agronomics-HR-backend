@@ -32,7 +32,7 @@ class SyncHikvisionAttendance extends Command
         foreach ($devices as $device) {
             $this->line("Syncing {$device->name} ({$device->ip_address})...");
             $result = $service->syncDevice($device);
-            $this->info("  imported={$result['imported']} skipped={$result['skipped']}");
+            $this->info("  imported={$result['imported']} skipped={$result['skipped']} unrostered=".($result['unrostered'] ?? 0));
 
             if (!empty($result['errors'])) {
                 foreach ($result['errors'] as $error) {
