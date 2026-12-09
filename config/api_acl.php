@@ -81,6 +81,7 @@ return [
             ['methods' => ['POST', 'PUT', 'PATCH'], 'patterns' => ['api/dinner-allowance', 'api/dinner-allowance/*'], 'module' => 'dinnerAllowance', 'action' => 'approve'],
 
             ['methods' => ['POST'], 'patterns' => ['api/loans/*/skip-decide', 'api/hr/loans/*/review', 'api/loans/*/review'], 'module' => 'loanApprovals', 'action' => 'approve'],
+            ['methods' => ['POST'], 'patterns' => ['api/loans/*/skip-request'], 'module' => 'viewLoans', 'action' => 'view'],
             ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/hr/loans', 'api/hr/loans/*'], 'module' => 'loanApprovals', 'action' => 'view'],
             ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/loans', 'api/loans/*'], 'module' => 'viewLoans', 'action' => 'view'],
             ['methods' => ['POST'], 'patterns' => ['api/loans', 'api/loans/*', 'api/hr/loans', 'api/hr/loans/*'], 'module' => 'employeeLoan', 'action' => 'add'],
@@ -107,7 +108,11 @@ return [
             ['methods' => ['POST'], 'patterns' => ['api/apiData/addNewDesignation'], 'module' => 'departmentMaster', 'action' => 'add'],
         ],
         $crud(['api/departments', 'api/departments/*', 'api/subdepartments', 'api/subdepartments/*'], 'departmentMaster'),
-        $crud(['api/shifts', 'api/shifts/*', 'api/shift-overtime-rates', 'api/shift-overtime-rates/*'], 'shiftTime'),
+        $crud(['api/shifts', 'api/shifts/*'], 'shiftTime'),
+        [
+            ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/shift-overtime-rates', 'api/shift-overtime-rates/*'], 'module' => 'shiftOvertimeRates', 'action' => 'view'],
+            ['methods' => ['POST', 'PUT', 'PATCH', 'DELETE'], 'patterns' => ['api/shift-overtime-rates', 'api/shift-overtime-rates/*'], 'module' => 'shiftOvertimeRates', 'action' => 'edit'],
+        ],
         $crud(['api/rosters', 'api/rosters/*', 'api/roster', 'api/roster/*'], 'grouproster'),
         $crud(['api/resignations', 'api/resignations/*'], 'resignation'),
         [
@@ -130,7 +135,8 @@ return [
         $crud(['api/leave-calendars', 'api/leave-calendars/*'], 'leavecalendar'),
         $crud(['api/no-pay-records', 'api/no-pay-records/*'], 'noPayManagement'),
         [
-            ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/monthly-late-deductions', 'api/monthly-late-deductions/*', 'api/excess-late-reviews', 'api/excess-late-reviews/*'], 'module' => 'monthlyLateDeduction', 'action' => 'view'],
+            ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/monthly-late-deductions', 'api/monthly-late-deductions/*'], 'module' => 'monthlyLateDeduction', 'action' => 'view'],
+            ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/excess-late-reviews', 'api/excess-late-reviews/*'], 'module' => 'excessLateReview', 'action' => 'view'],
             ['methods' => ['POST', 'PUT', 'PATCH'], 'patterns' => ['api/monthly-late-deductions', 'api/monthly-late-deductions/*'], 'module' => 'monthlyLateDeduction', 'action' => 'edit'],
             ['methods' => ['POST', 'PUT', 'PATCH'], 'patterns' => ['api/excess-late-reviews', 'api/excess-late-reviews/*'], 'module' => 'excessLateReview', 'action' => 'edit'],
 
@@ -159,10 +165,13 @@ return [
             ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/reports/daily-ot-hours'], 'module' => 'dailyOtHoursReport', 'action' => 'view'],
             ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/absentees', 'api/attendance/absentees'], 'module' => 'attendanceReport', 'action' => 'view'],
         ],
+        [
+            ['methods' => ['POST'], 'patterns' => ['api/attendance/import-hikvision-excel'], 'module' => 'TimeCard', 'action' => 'edit'],
+        ],
         $crud(['api/time-cards', 'api/time-cards/*', 'api/attendance', 'api/attendance/*'], 'TimeCard'),
         [
             ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/hikvision/devices', 'api/hikvision/devices/*', 'api/hikvision/setup-guide'], 'module' => 'TimeCard', 'action' => 'view'],
-            ['methods' => ['POST', 'PUT', 'PATCH', 'DELETE'], 'patterns' => ['api/hikvision/devices', 'api/hikvision/devices/*', 'api/attendance/import-hikvision-excel'], 'module' => 'TimeCard', 'action' => 'edit'],
+            ['methods' => ['POST', 'PUT', 'PATCH', 'DELETE'], 'patterns' => ['api/hikvision/devices', 'api/hikvision/devices/*'], 'module' => 'TimeCard', 'action' => 'edit'],
 
             ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/hr/advance-requests', 'api/hr/advance-requests/*'], 'module' => 'advanceApprovals', 'action' => 'view'],
             ['methods' => ['POST', 'PUT', 'PATCH'], 'patterns' => ['api/hr/advance-requests', 'api/hr/advance-requests/*'], 'module' => 'advanceApprovals', 'action' => 'approve'],

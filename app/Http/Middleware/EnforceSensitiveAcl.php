@@ -68,10 +68,24 @@ class EnforceSensitiveAcl
             return true;
         }
 
-        // Catalog modules that only declare "view" (leave calendar, reports)
-        // still expose writes to whoever was granted that module.
-        if ($action !== 'view' && !$this->moduleDeclares($module, $action) && $this->acl->can($user, $module, 'view')) {
-            return true;
+        // Modules that declare only "view" (leave calendar, reports) still expose
+        // writes to whoever was granted that module. A module that declares a
+        // write such as "edit" does not: an undeclared add or delete then
+        // requires that write, not a view-only grant.
+        if ($action !== 'view' && !$this->moduleDeclares($module, $action)) {
+            $declaresWrite = false;
+            foreach (['add', 'edit', 'delete', 'approve'] as $write) {
+                if ($this->moduleDeclares($module, $write)) {
+                    $declaresWrite = true;
+                    break;
+                }
+            }
+            if (!$declaresWrite && $this->acl->can($user, $module, 'view')) {
+                return true;
+            }
+            if ($declaresWrite && $this->acl->can($user, $module, 'edit')) {
+                return true;
+            }
         }
 
         return false;
