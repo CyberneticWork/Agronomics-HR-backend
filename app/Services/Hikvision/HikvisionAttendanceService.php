@@ -217,6 +217,11 @@ class HikvisionAttendanceService
                 ->exists();
 
             if ($dup) {
+                $this->closeOpenEvent($device, $parsed, $eventAt, $source, [
+                    'status' => 'skipped',
+                    'message' => 'Event already processed',
+                ]);
+
                 return ['status' => 'duplicate', 'message' => 'Event already processed'];
             }
         }
@@ -232,6 +237,11 @@ class HikvisionAttendanceService
             ->exists();
 
         if ($recent) {
+            $this->closeOpenEvent($device, $parsed, $eventAt, $source, [
+                'status' => 'skipped',
+                'message' => 'Duplicate within 5 seconds',
+            ]);
+
             return ['status' => 'duplicate', 'message' => 'Duplicate within 5 seconds'];
         }
 
@@ -268,14 +278,10 @@ class HikvisionAttendanceService
             }
 
             if ($statusCode === 409) {
-                HikvisionEventLog::create([
-                    'device_id' => $device->id,
-                    'serial_no' => $parsed['serial_no'],
-                    'employee_no' => $parsed['employee_no'],
-                    'event_time' => $eventAt,
-                    'source' => $source,
+                $this->recordEvent($device, $parsed, $eventAt, $source, [
                     'status' => 'skipped',
                     'message' => $payload['message'] ?? 'Duplicate within 5 minutes',
+                    'time_card_id' => null,
                 ]);
 
                 return ['status' => 'duplicate', 'message' => $payload['message'] ?? null];
@@ -300,15 +306,12 @@ class HikvisionAttendanceService
             }
 
             $message = $payload['message'] ?? ($payload['errors'] ?? 'Attendance rejected');
+            $messageText = is_array($message) ? json_encode($message) : $message;
 
-            HikvisionEventLog::create([
-                'device_id' => $device->id,
-                'serial_no' => $parsed['serial_no'],
-                'employee_no' => $parsed['employee_no'],
-                'event_time' => $eventAt,
-                'source' => $source,
+            $this->recordEvent($device, $parsed, $eventAt, $source, [
                 'status' => 'error',
-                'message' => is_array($message) ? json_encode($message) : $message,
+                'message' => $messageText,
+                'time_card_id' => null,
             ]);
 
             Log::info('Hikvision punch rejected', [
@@ -317,7 +320,7 @@ class HikvisionAttendanceService
                 'message' => $message,
             ]);
 
-            return ['status' => 'error', 'message' => is_array($message) ? json_encode($message) : $message];
+            return ['status' => 'error', 'message' => $messageText];
         } catch (\Throwable $e) {
             Log::error('Hikvision punch failed', [
                 'device_id' => $device->id,
@@ -331,32 +334,46 @@ class HikvisionAttendanceService
 
     private function recordEvent(HikvisionDevice $device, array $parsed, Carbon $eventAt, string $source, array $fields): HikvisionEventLog
     {
-        $existing = null;
-        if (!empty($parsed['serial_no'])) {
-            $existing = HikvisionEventLog::query()
-                ->where('device_id', $device->id)
-                ->where('serial_no', $parsed['serial_no'])
-                ->where('event_time', $eventAt)
-                ->whereIn('status', ['error', HikvisionEventLog::STATUS_UNROSTERED])
-                ->first();
+        $existing = $this->closeOpenEvent($device, $parsed, $eventAt, $source, $fields);
+        if ($existing) {
+            return $existing;
         }
 
-        $data = array_merge([
+        return HikvisionEventLog::create(array_merge([
             'device_id' => $device->id,
             'serial_no' => $parsed['serial_no'] ?? null,
             'employee_no' => $parsed['employee_no'],
             'event_time' => $eventAt,
             'source' => $source,
-        ], $fields);
+        ], $fields));
+    }
 
-        if ($existing) {
-            $existing->fill($data);
-            $existing->save();
-
-            return $existing;
+    /** Update an open unrostered or error row for this serial. Does not insert. */
+    private function closeOpenEvent(HikvisionDevice $device, array $parsed, Carbon $eventAt, string $source, array $fields): ?HikvisionEventLog
+    {
+        if (empty($parsed['serial_no'])) {
+            return null;
         }
 
-        return HikvisionEventLog::create($data);
+        $existing = HikvisionEventLog::query()
+            ->where('device_id', $device->id)
+            ->where('serial_no', $parsed['serial_no'])
+            ->whereIn('status', ['error', HikvisionEventLog::STATUS_UNROSTERED])
+            ->first();
+        if (!$existing) {
+            return null;
+        }
+
+        $existing->fill(array_merge([
+            'device_id' => $device->id,
+            'serial_no' => $parsed['serial_no'],
+            'employee_no' => $parsed['employee_no'],
+            'event_time' => $eventAt,
+            'source' => $source,
+        ], $fields));
+        $existing->save();
+
+        return $existing;
     }
 
     private function isUnrosteredRejection(int $statusCode, array $payload): bool
@@ -386,9 +403,7 @@ class HikvisionAttendanceService
             ->get();
 
         $numbers = $logs->pluck('employee_no')->filter()->unique()->values();
-        $employees = $numbers->isEmpty()
-            ? collect()
-            : employee::query()->whereIn('attendance_employee_no', $numbers->all())->get()->keyBy('attendance_employee_no');
+        $employees = $this->employeesByPunchNumber($numbers->all());
 
         $groups = [];
         foreach ($logs as $log) {
@@ -399,7 +414,7 @@ class HikvisionAttendanceService
             $empNo = (string) $log->employee_no;
             $key = $empNo.'|'.$date;
             if (!isset($groups[$key])) {
-                $employeeRow = $employees->get($empNo);
+                $employeeRow = $this->employeeForPunchNumber($employees, $empNo);
                 $groups[$key] = [
                     'employee_no' => $empNo,
                     'employee_id' => $employeeRow?->id,
@@ -507,12 +522,12 @@ class HikvisionAttendanceService
             if (!$employeeRow) {
                 $query->whereRaw('1 = 0');
             } else {
-                $raw = trim((string) $employeeRow->attendance_employee_no);
-                $alts = array_values(array_unique(array_filter([
-                    $raw,
-                    ctype_digit($raw) ? ltrim($raw, '0') : null,
-                ])));
-                $query->whereIn('employee_no', $alts !== [] ? $alts : ['']);
+                $want = $this->normalizeEmployeeNumber((string) $employeeRow->attendance_employee_no);
+                $matchIds = (clone $query)->pluck('employee_no', 'id')
+                    ->filter(fn ($no) => $this->normalizeEmployeeNumber((string) $no) === $want)
+                    ->keys()
+                    ->all();
+                $query->whereIn('id', $matchIds !== [] ? $matchIds : [0]);
             }
         }
         if (!empty($filters['from_date'])) {
@@ -523,5 +538,57 @@ class HikvisionAttendanceService
         }
 
         return $query;
+    }
+
+    private function normalizeEmployeeNumber(string $number): string
+    {
+        $trimmed = ltrim(trim($number), '0');
+
+        return $trimmed === '' ? '0' : $trimmed;
+    }
+
+    private function employeesByPunchNumber(array $numbers)
+    {
+        $raws = [];
+        $normalized = [];
+        foreach ($numbers as $number) {
+            $raw = trim((string) $number);
+            if ($raw === '') {
+                continue;
+            }
+            $raws[] = $raw;
+            $normalized[] = $this->normalizeEmployeeNumber($raw);
+        }
+        $raws = array_values(array_unique($raws));
+        $normalized = array_values(array_unique($normalized));
+        if ($raws === [] && $normalized === []) {
+            return collect();
+        }
+
+        $expr = employee::query()->getConnection()->getDriverName() === 'mysql'
+            ? "TRIM(LEADING '0' FROM attendance_employee_no)"
+            : "ltrim(attendance_employee_no, '0')";
+
+        return employee::query()->where(function ($query) use ($raws, $normalized, $expr) {
+            if ($raws !== []) {
+                $query->whereIn('attendance_employee_no', $raws);
+            }
+            if ($normalized !== []) {
+                $placeholders = implode(',', array_fill(0, count($normalized), '?'));
+                $query->orWhereRaw($expr.' IN ('.$placeholders.')', $normalized);
+            }
+        })->get();
+    }
+
+    private function employeeForPunchNumber($rows, string $empNo): ?employee
+    {
+        $raw = trim($empNo);
+        $normalized = $this->normalizeEmployeeNumber($raw);
+
+        return $rows->first(function ($row) use ($raw, $normalized) {
+            $stored = trim((string) $row->attendance_employee_no);
+
+            return $stored === $raw || $this->normalizeEmployeeNumber($stored) === $normalized;
+        });
     }
 }
