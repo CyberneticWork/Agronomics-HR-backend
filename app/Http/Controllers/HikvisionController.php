@@ -516,11 +516,17 @@ class HikvisionController extends Controller
         ]);
 
         $result = $this->attendanceService->reprocessUnrostered($validated);
-        $message = $result['imported'] > 0
-            ? "Imported {$result['imported']} punch(es) now that a roster is assigned."
-            : ($result['matched'] === 0
-                ? 'No punches are waiting for a roster.'
-                : 'Those punches still have no roster, so they stay in the review list.');
+        $imported = (int) ($result['imported'] ?? 0);
+        $still = (int) ($result['still_unrostered'] ?? 0);
+        $skipped = (int) ($result['skipped'] ?? 0);
+        $message = match (true) {
+            ($result['matched'] ?? 0) === 0 => 'No punches are waiting for a roster.',
+            $imported > 0 && $still === 0 => "Imported {$imported} punch(es) now that a roster is assigned.",
+            $imported > 0 => "Imported {$imported} punch(es). {$still} still have no roster.",
+            $skipped > 0 && $still === 0 => "Those punches are already in Time Card ({$skipped} duplicate).",
+            $still > 0 && empty($result['errors']) => 'Those punches still have no roster, so they stay in the review list.',
+            default => 'Those punches could not be imported. See the result for details.',
+        };
 
         return response()->json([
             'message' => $message,
