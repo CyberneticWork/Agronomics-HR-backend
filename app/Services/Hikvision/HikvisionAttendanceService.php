@@ -463,12 +463,14 @@ class HikvisionAttendanceService
         $imported = 0;
         $still = 0;
         $skipped = 0;
+        $failed = 0;
         $errors = [];
 
         foreach ($logs as $log) {
             $device = $log->device;
             if (!$device) {
-                $still++;
+                $failed++;
+                $errors[] = 'Device for a kept punch is missing.';
                 continue;
             }
             $eventAt = $log->event_time instanceof Carbon
@@ -489,7 +491,7 @@ class HikvisionAttendanceService
             } elseif ($outcome['status'] === 'unrostered') {
                 $still++;
             } else {
-                $still++;
+                $failed++;
                 if (!empty($outcome['message'])) {
                     $errors[] = (string) $outcome['message'];
                 }
@@ -501,6 +503,7 @@ class HikvisionAttendanceService
             'imported' => $imported,
             'still_unrostered' => $still,
             'skipped' => $skipped,
+            'failed' => $failed,
             'errors' => array_slice(array_values(array_unique($errors)), 0, 20),
         ];
     }
