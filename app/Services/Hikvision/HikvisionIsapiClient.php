@@ -168,7 +168,9 @@ class HikvisionIsapiClient
                     $events[] = $ev;
                 }
 
-                $num = (int) ($result['num_of_matches'] ?? count($rows));
+                $reported = (int) ($result['num_of_matches'] ?? 0);
+                // numOfMatches 0 with a non-empty list still means those rows were returned.
+                $num = $reported > 0 ? $reported : count($rows);
                 $total = (int) ($result['total_matches'] ?? 0);
                 $status = strtoupper((string) ($result['response_status'] ?? ''));
                 if (!$rows || $status === 'NO MATCH') {
@@ -179,7 +181,17 @@ class HikvisionIsapiClient
                 if (!$hasMore) {
                     break;
                 }
-                $position += max($num, 1);
+                if ($num < 1) {
+                    $errors[] = 'AcsEvent returned MORE but no rows to advance';
+                    $incomplete = true;
+                    break;
+                }
+                $position += $num;
+                // Leaving the safety cap while the device still has rows must not look like a finished sync.
+                if ($page + 1 >= 300) {
+                    $errors[] = 'AcsEvent page limit reached before the device finished the range';
+                    $incomplete = true;
+                }
             }
         }
 

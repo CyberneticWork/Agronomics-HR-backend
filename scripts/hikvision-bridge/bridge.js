@@ -571,7 +571,9 @@ async function fetchDeviceEvents(from, to, maxPages = 300) {
         const key = `${ev.serialNo ?? 'x'}|${ev.time || ev.dateTime || ''}|${ev.employeeNoString || ev.employeeNo || ''}`;
         bySerial.set(key, ev);
       }
-      const num = Number(acs.numOfMatches || rows.length || 0);
+      const reported = Number(acs.numOfMatches);
+      // numOfMatches 0 with a non-empty list still means those rows were returned.
+      const num = reported > 0 ? reported : rows.length;
       const total = Number(acs.totalMatches || 0);
       const status = String(acs.responseStatusStrg || '').toUpperCase();
       if (!rows.length || status === 'NO MATCH') break;
@@ -579,7 +581,16 @@ async function fetchDeviceEvents(from, to, maxPages = 300) {
       // (stopping there is what made later punches / dates go missing).
       const hasMore = status === 'MORE' || (total > 0 && position + num < total);
       if (!hasMore) break;
-      position += Math.max(num, 1);
+      if (num < 1) {
+        throw new Error(`AcsEvent major=${q.major} minor=${q.minor} returned MORE but no rows to advance`);
+      }
+      position += num;
+      // Leaving the safety cap while the device still has rows must not look like a finished sync.
+      if (page + 1 >= maxPages) {
+        throw new Error(
+          `AcsEvent major=${q.major} minor=${q.minor} hit the ${maxPages}-page limit while the device still has more events`,
+        );
+      }
     }
   }
   if (!sawSuccessfulPage && firstPageError) {

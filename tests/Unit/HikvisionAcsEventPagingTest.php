@@ -79,6 +79,44 @@ class HikvisionAcsEventPagingTest extends TestCase
         $this->assertNotContains(870, $positions);
     }
 
+    public function test_zero_num_of_matches_advances_by_the_rows_returned(): void
+    {
+        $positions = [];
+        $startTimes = [];
+        $this->fakeAcsEvent($positions, $startTimes, 'zero-count');
+
+        $result = $this->client()->fetchAllAccessEvents(
+            $this->device(),
+            Carbon::parse('2026-03-01')->startOfDay(),
+            Carbon::parse('2026-03-30')->endOfDay(),
+        );
+
+        $this->assertTrue($result['ok']);
+        $this->assertSame([], $result['errors']);
+        $this->assertMonthDaysPresent($result['events']);
+        $this->assertSame(range(0, 870, 30), $positions);
+    }
+
+    public function test_page_limit_fails_when_the_device_still_has_more(): void
+    {
+        $positions = [];
+        $startTimes = [];
+        $this->fakeAcsEvent($positions, $startTimes, 'capped');
+
+        $result = $this->client()->fetchAllAccessEvents(
+            $this->device(),
+            Carbon::parse('2026-03-01')->startOfDay(),
+            Carbon::parse('2026-03-30')->endOfDay(),
+        );
+
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('page limit', strtolower(implode(' ', $result['errors'])));
+        $this->assertStringContainsString('page limit', strtolower((string) $result['message']));
+        $this->assertCount(300, $positions);
+        $this->assertSame(299, max($positions));
+        $this->assertNotContains(300, $positions);
+    }
+
     private function client(): HikvisionIsapiClient
     {
         return new HikvisionIsapiClient();
@@ -135,6 +173,23 @@ class HikvisionAcsEventPagingTest extends TestCase
                 return Http::response('page failed', 500);
             }
 
+            if ($mode === 'capped') {
+                return Http::response([
+                    'AcsEvent' => [
+                        'numOfMatches' => 1,
+                        'totalMatches' => 0,
+                        'responseStatusStrg' => 'MORE',
+                        'InfoList' => [[
+                            'serialNo' => 100000 + $position,
+                            'time' => '2026-03-01T08:00:00+05:30',
+                            'employeeNoString' => '1000',
+                            'major' => 5,
+                            'minor' => 38,
+                        ]],
+                    ],
+                ]);
+            }
+
             $day = intdiv($position, 30) + 1;
             if ($day > 30) {
                 return Http::response([
@@ -160,13 +215,13 @@ class HikvisionAcsEventPagingTest extends TestCase
             }
 
             $status = 'OK';
-            if (($mode === 'more' || $mode === 'http-error') && $day < 30) {
+            if (in_array($mode, ['more', 'http-error', 'zero-count'], true) && $day < 30) {
                 $status = 'MORE';
             }
 
             return Http::response([
                 'AcsEvent' => [
-                    'numOfMatches' => 30,
+                    'numOfMatches' => $mode === 'zero-count' ? 0 : 30,
                     'totalMatches' => $mode === 'total' ? 900 : 0,
                     'responseStatusStrg' => $status,
                     'InfoList' => $rows,

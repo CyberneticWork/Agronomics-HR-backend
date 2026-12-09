@@ -34,6 +34,28 @@ function pageBody(cond) {
     return { status: 500, body: 'page failed' };
   }
 
+  if (mode === 'capped') {
+    return {
+      status: 200,
+      body: JSON.stringify({
+        AcsEvent: {
+          numOfMatches: 1,
+          totalMatches: 0,
+          responseStatusStrg: 'MORE',
+          InfoList: [
+            {
+              serialNo: 100000 + position,
+              time: '2026-03-01T08:00:00+05:30',
+              employeeNoString: '1000',
+              major: 5,
+              minor: 38,
+            },
+          ],
+        },
+      }),
+    };
+  }
+
   const day = Math.floor(position / 30) + 1;
   if (day > 30) {
     return {
@@ -62,13 +84,13 @@ function pageBody(cond) {
   }
 
   let status = 'OK';
-  if ((mode === 'more' || mode === 'http-error') && day < 30) status = 'MORE';
+  if ((mode === 'more' || mode === 'http-error' || mode === 'zero-count') && day < 30) status = 'MORE';
 
   return {
     status: 200,
     body: JSON.stringify({
       AcsEvent: {
-        numOfMatches: 30,
+        numOfMatches: mode === 'zero-count' ? 0 : 30,
         totalMatches: mode === 'total' ? 900 : 0,
         responseStatusStrg: status,
         InfoList: rows,
@@ -154,5 +176,29 @@ test('AcsEvent paging', async (t) => {
       /HTTP 500/,
     );
     assert.ok(!positions.includes(870));
+  });
+
+  await t.test('zero numOfMatches advances by the rows returned', async () => {
+    mode = 'zero-count';
+    positions.length = 0;
+    startTimes.length = 0;
+    const events = await fetchDeviceEvents(new Date(2026, 2, 1, 0, 0, 0), new Date(2026, 2, 30, 23, 59, 59));
+    assertMonth(events);
+    const expected = [];
+    for (let position = 0; position <= 870; position += 30) expected.push(position);
+    assert.deepEqual(positions, expected);
+  });
+
+  await t.test('page limit fails when the device still has more', async () => {
+    mode = 'capped';
+    positions.length = 0;
+    startTimes.length = 0;
+    await assert.rejects(
+      () => fetchDeviceEvents(new Date(2026, 2, 1, 0, 0, 0), new Date(2026, 2, 30, 23, 59, 59)),
+      /page limit/i,
+    );
+    assert.equal(positions.length, 300);
+    assert.equal(Math.max(...positions), 299);
+    assert.ok(!positions.includes(300));
   });
 });
