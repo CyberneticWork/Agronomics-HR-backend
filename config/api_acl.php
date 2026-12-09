@@ -81,7 +81,7 @@ return [
             ['methods' => ['POST', 'PUT', 'PATCH'], 'patterns' => ['api/dinner-allowance', 'api/dinner-allowance/*'], 'module' => 'dinnerAllowance', 'action' => 'approve'],
 
             ['methods' => ['POST'], 'patterns' => ['api/loans/*/skip-decide', 'api/hr/loans/*/review', 'api/loans/*/review'], 'module' => 'loanApprovals', 'action' => 'approve'],
-            ['methods' => ['POST'], 'patterns' => ['api/loans/*/skip-request'], 'module' => 'viewLoans', 'action' => 'view'],
+            ['methods' => ['POST'], 'patterns' => ['api/loans/*/skip-request'], 'module' => 'employeeLoan', 'action' => 'edit'],
             ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/hr/loans', 'api/hr/loans/*'], 'module' => 'loanApprovals', 'action' => 'view'],
             ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/loans', 'api/loans/*'], 'module' => 'viewLoans', 'action' => 'view'],
             ['methods' => ['POST'], 'patterns' => ['api/loans', 'api/loans/*', 'api/hr/loans', 'api/hr/loans/*'], 'module' => 'employeeLoan', 'action' => 'add'],
