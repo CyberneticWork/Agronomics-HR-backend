@@ -126,10 +126,19 @@ class HikvisionIsapiClient
         $events = [];
         $seen = [];
         $errors = [];
+        $incomplete = false;
+        $truncated = false;
+        $sawSuccessfulPage = false;
+        // Earliest "last punch read" among queries that hit the cap. A later query must not move the cursor past this.
+        $resumeAt = null;
+        $maxPages = max(1, (int) config('hikvision.acs_event_max_pages', 300));
 
         foreach ($queries as $q) {
             $position = 0;
-            for ($page = 0; $page < 20; $page++) {
+            $queryNewest = null;
+            $queryTruncated = false;
+            // 30 rows per page; 300 pages = 9,000 events per event type (was 600 — long ranges lost later dates).
+            for ($page = 0; $page < $maxPages; $page++) {
                 $result = $this->fetchAccessEvents(
                     $device,
                     $startTime,
@@ -142,13 +151,25 @@ class HikvisionIsapiClient
 
                 if (!$result['ok']) {
                     $errors[] = $result['message'] ?? 'AcsEvent query failed';
+                    // A later page failing would drop the rest of the range (events are oldest-first).
+                    if ($page > 0) {
+                        $incomplete = true;
+                    }
                     break;
                 }
+
+                $sawSuccessfulPage = true;
 
                 $rows = $result['events'] ?? [];
                 foreach ($rows as $ev) {
                     if (!is_array($ev)) {
                         continue;
+                    }
+                    // Count this page's newest time even when an earlier query already stored the row.
+                    // The catch-all repeats those punches; skipping them left resume_at empty.
+                    $ts = strtotime((string) ($ev['time'] ?? $ev['dateTime'] ?? '')) ?: 0;
+                    if ($ts > (int) $queryNewest) {
+                        $queryNewest = $ts;
                     }
                     $key = ($ev['serialNo'] ?? 'x') . '|' . ($ev['time'] ?? $ev['dateTime'] ?? '') . '|'
                         . ($ev['employeeNoString'] ?? $ev['employeeNo'] ?? '');
@@ -159,12 +180,37 @@ class HikvisionIsapiClient
                     $events[] = $ev;
                 }
 
-                $num = (int) ($result['num_of_matches'] ?? count($rows));
+                $reported = (int) ($result['num_of_matches'] ?? 0);
+                // numOfMatches 0 with a non-empty list still means those rows were returned.
+                $num = $reported > 0 ? $reported : count($rows);
                 $total = (int) ($result['total_matches'] ?? 0);
-                if (!$rows || ($result['response_status'] ?? '') === 'NO MATCH' || ($position + $num) >= $total) {
+                $status = strtoupper((string) ($result['response_status'] ?? ''));
+                if (!$rows || $status === 'NO MATCH') {
                     break;
                 }
-                $position += max($num, 1);
+                // Some firmwares report totalMatches = 0 and only say "MORE" — never stop early on that.
+                $hasMore = $status === 'MORE' || ($total > 0 && ($position + $num) < $total);
+                if (!$hasMore) {
+                    break;
+                }
+                if ($num < 1) {
+                    $errors[] = 'AcsEvent returned MORE but no rows to advance';
+                    $queryTruncated = true;
+                    break;
+                }
+                $position += $num;
+                // Keep the punches already read. Resume from this query's last punch, not a later query's.
+                if ($page + 1 >= $maxPages) {
+                    $errors[] = 'AcsEvent page limit reached before the device finished the range';
+                    $queryTruncated = true;
+                    break;
+                }
+            }
+            if ($queryTruncated) {
+                $truncated = true;
+                if ($queryNewest && ($resumeAt === null || $queryNewest < $resumeAt)) {
+                    $resumeAt = $queryNewest;
+                }
             }
         }
 
@@ -174,13 +220,20 @@ class HikvisionIsapiClient
             return $ta <=> $tb;
         });
 
+        $uniqueErrors = array_values(array_unique($errors));
+        // Mid-range HTTP failures, or a pull where every page failed, must not look like a complete sync.
+        $failed = $incomplete || ($uniqueErrors !== [] && !$sawSuccessfulPage);
+
         return [
-            'ok' => true,
+            'ok' => !$failed,
             'mode' => 'lan',
             'lan_mode' => true,
             'events' => $events,
             'raw_events' => count($events),
-            'errors' => array_values(array_unique($errors)),
+            'truncated' => $truncated,
+            'resume_at' => $resumeAt ? Carbon::createFromTimestamp($resumeAt)->toIso8601String() : null,
+            'errors' => $uniqueErrors,
+            'message' => ($failed || $truncated) ? implode('; ', array_slice($uniqueErrors, 0, 3)) : null,
         ];
     }
 

@@ -521,7 +521,7 @@ function deviceBase() {
   return String(process.env.HIKVISION_DEVICE_BASE || `${scheme}://${DEVICE_IP}:${port}`).replace(/\/$/, '');
 }
 
-async function fetchDeviceEvents(from, to, maxPages = 20) {
+async function fetchDeviceEvents(from, to, maxPages = 300) {
   const url = `${deviceBase()}/ISAPI/AccessControl/AcsEvent?format=json`;
   const queries = [
     { major: 5, minor: 38 },
@@ -532,8 +532,15 @@ async function fetchDeviceEvents(from, to, maxPages = 20) {
   ];
 
   const bySerial = new Map();
+  let sawSuccessfulPage = false;
+  let firstPageError = null;
+  let truncatedNote = null;
+  // Earliest last-read time among queries that hit the cap. A later query must not move the cursor past it.
+  let resumeAtMs = null;
   for (const q of queries) {
     let position = 0;
+    let queryNewest = 0;
+    let queryTruncated = false;
     for (let page = 0; page < maxPages; page += 1) {
       const searchBody = JSON.stringify({
         AcsEventCond: {
@@ -552,23 +559,90 @@ async function fetchDeviceEvents(from, to, maxPages = 20) {
         searchBody,
       );
       if (res.status < 200 || res.status >= 300) {
-        console.log(`[bridge] AcsEvent major=${q.major} minor=${q.minor} → HTTP ${res.status}: ${res.text.slice(0, 120)}`);
+        const detail = `AcsEvent major=${q.major} minor=${q.minor} → HTTP ${res.status}: ${String(res.text || '').slice(0, 120)}`;
+        console.error(`[bridge] ${detail}`);
+        // A later page failing would drop the rest of the range (events are oldest-first).
+        if (page > 0) {
+          throw new Error(detail);
+        }
+        firstPageError = firstPageError || new Error(detail);
         break;
       }
+      sawSuccessfulPage = true;
       const acs = res.json?.AcsEvent || {};
       const list = acs.InfoList;
       const rows = !list ? [] : Array.isArray(list) ? list : [list];
       for (const ev of rows) {
         const key = `${ev.serialNo ?? 'x'}|${ev.time || ev.dateTime || ''}|${ev.employeeNoString || ev.employeeNo || ''}`;
         bySerial.set(key, ev);
+        const t = Date.parse(ev.time || ev.dateTime || ev.eventTime || '');
+        if (!Number.isNaN(t) && t > queryNewest) queryNewest = t;
       }
-      const num = Number(acs.numOfMatches || rows.length || 0);
+      const reported = Number(acs.numOfMatches);
+      // numOfMatches 0 with a non-empty list still means those rows were returned.
+      const num = reported > 0 ? reported : rows.length;
       const total = Number(acs.totalMatches || 0);
-      if (!rows.length || position + num >= total || acs.responseStatusStrg === 'NO MATCH') break;
+      const status = String(acs.responseStatusStrg || '').toUpperCase();
+      if (!rows.length || status === 'NO MATCH') break;
+      // Some firmwares report totalMatches = 0 and only say "MORE" — never stop early on that
+      // (stopping there is what made later punches / dates go missing).
+      const hasMore = status === 'MORE' || (total > 0 && position + num < total);
+      if (!hasMore) break;
+      if (num < 1) {
+        const note = `AcsEvent major=${q.major} minor=${q.minor} returned MORE but no rows to advance`;
+        console.error(`[bridge] ${note}`);
+        truncatedNote = truncatedNote || note;
+        queryTruncated = true;
+        break;
+      }
       position += num;
+      // Keep punches already read. Resume from this query's last punch, not a later query's.
+      if (page + 1 >= maxPages) {
+        const note = `AcsEvent major=${q.major} minor=${q.minor} hit the ${maxPages}-page limit while the device still has more events`;
+        console.error(`[bridge] ${note}`);
+        truncatedNote = truncatedNote || note;
+        queryTruncated = true;
+        break;
+      }
+    }
+    if (queryTruncated && queryNewest && (resumeAtMs == null || queryNewest < resumeAtMs)) {
+      resumeAtMs = queryNewest;
     }
   }
-  return Array.from(bySerial.values());
+  if (!sawSuccessfulPage && firstPageError) {
+    throw firstPageError;
+  }
+  const events = Array.from(bySerial.values());
+  if (truncatedNote) events.truncated = truncatedNote;
+  if (resumeAtMs) events.resumeAt = new Date(resumeAtMs);
+  return events;
+}
+
+/** Keeps reading a window whose fetch hit the page cap, starting again at that query's last punch. */
+async function readRange(from, to, maxPages = 300) {
+  const byKey = new Map();
+  let windowFrom = new Date(from.getTime());
+  let note = null;
+  const endMs = to.getTime();
+  for (let pass = 0; pass < 50; pass += 1) {
+    if (windowFrom.getTime() >= endMs) break;
+    const batch = await fetchDeviceEvents(windowFrom, to, maxPages);
+    for (const ev of batch) {
+      const key = `${ev.serialNo ?? 'x'}|${ev.time || ev.dateTime || ''}|${ev.employeeNoString || ev.employeeNo || ''}`;
+      byKey.set(key, ev);
+    }
+    if (!batch.truncated) {
+      note = null;
+      break;
+    }
+    note = batch.truncated;
+    const nextMs = batch.resumeAt ? batch.resumeAt.getTime() : 0;
+    if (!nextMs || nextMs <= windowFrom.getTime() || nextMs >= endMs) break;
+    windowFrom = new Date(nextMs);
+  }
+  const events = Array.from(byKey.values());
+  if (note) events.truncated = note;
+  return events;
 }
 
 function mapEvent(ev) {
@@ -668,7 +742,7 @@ async function postEvents(rawEvents, postedKeys, force = false) {
     punches.push({ ...mapped, _key: key });
   }
 
-  const summary = { raw: rawEvents.length, sent: punches.length, imported: 0, skipped: 0, errors: [], sample: '' };
+  const summary = { raw: rawEvents.length, sent: punches.length, imported: 0, skipped: 0, unrostered: 0, errors: [], sample: '' };
   summary.sample = punches
     .slice(0, 3)
     .map((p) => `${p.employeeNo} ${p.date} ${p.time}`)
@@ -679,6 +753,7 @@ async function postEvents(rawEvents, postedKeys, force = false) {
     for (const p of chunk) postedKeys.add(p._key);
     summary.imported += Number(result?.imported || 0);
     summary.skipped += Number(result?.skipped || 0);
+    summary.unrostered += Number(result?.unrostered || 0);
     summary.errors.push(...(Array.isArray(result?.errors) ? result.errors : []));
   }
   return summary;
@@ -698,13 +773,21 @@ async function tick() {
 
   const rawEvents = await fetchDeviceEvents(from, to);
   const r = await postEvents(rawEvents, postedKeys);
-  saveState({ lastSyncAt: new Date().toISOString(), postedKeys: Array.from(postedKeys).slice(-5000) });
+  if (rawEvents.truncated) {
+    console.error(`[bridge] ${rawEvents.truncated}`);
+  }
+  // Resume at the capped query's last punch, not the newest punch from a different event type.
+  // A truncated read with no resume time must not jump the cursor to now; that skips the unread tail.
+  const cursor = rawEvents.truncated
+    ? (rawEvents.resumeAt || (state.lastSyncAt ? new Date(state.lastSyncAt) : from))
+    : new Date();
+  saveState({ lastSyncAt: cursor.toISOString(), postedKeys: Array.from(postedKeys).slice(-5000) });
   if (!r.sent) {
     console.log(`[bridge] No new punches (raw events: ${r.raw})`);
     return;
   }
   console.log(`[bridge] Posted ${r.sent} punch(es) to ${CLOUD_PUNCHES_URL}. Sample: ${r.sample}`);
-  console.log(`[bridge] Cloud result: imported ${r.imported}, skipped ${r.skipped}${r.errors.length ? `, errors: ${r.errors.slice(0, 3).join('; ')}` : ''}`);
+  console.log(`[bridge] Cloud result: imported ${r.imported}, skipped ${r.skipped}, unrostered ${r.unrostered || 0}${r.errors.length ? `, errors: ${r.errors.slice(0, 3).join('; ')}` : ''}`);
 }
 
 function ymd(d) {
@@ -721,15 +804,17 @@ async function syncDays(fromDay, toDay, label, force) {
   if (!(await deviceReady())) return null;
 
   const postedKeys = new Set(loadState().postedKeys || []);
-  const totals = { raw: 0, sent: 0, imported: 0, skipped: 0 };
+  const totals = { raw: 0, sent: 0, imported: 0, skipped: 0, unrostered: 0 };
   const errors = new Set();
   let day = new Date(fromDay.getFullYear(), fromDay.getMonth(), fromDay.getDate());
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    const r = await postEvents(await fetchDeviceEvents(day, next, 200), postedKeys, force);
+    const dayEvents = await readRange(day, next, 300);
+    if (dayEvents.truncated) errors.add(dayEvents.truncated);
+    const r = await postEvents(dayEvents, postedKeys, force);
     if (r.raw || force) {
-      console.log(`[bridge] ${label} ${ymd(day)}: device punches ${r.raw}, sent ${r.sent}, imported ${r.imported}, already in HR/skipped ${r.skipped}`);
+      console.log(`[bridge] ${label} ${ymd(day)}: device punches ${r.raw}, sent ${r.sent}, imported ${r.imported}, already in HR/skipped ${r.skipped}, unrostered ${r.unrostered || 0}`);
     }
     r.errors.forEach((e) => errors.add(e));
     for (const k of Object.keys(totals)) totals[k] += r[k];
@@ -738,7 +823,7 @@ async function syncDays(fromDay, toDay, label, force) {
     }
     day = next;
   }
-  console.log(`[bridge] ${label} ${ymd(fromDay)} → ${ymd(toDay)} done: device punches ${totals.raw}, sent ${totals.sent}, imported ${totals.imported}, already in HR/skipped ${totals.skipped}`);
+  console.log(`[bridge] ${label} ${ymd(fromDay)} → ${ymd(toDay)} done: device punches ${totals.raw}, sent ${totals.sent}, imported ${totals.imported}, already in HR/skipped ${totals.skipped}, unrostered ${totals.unrostered || 0}`);
   if (errors.size) {
     console.log(`[bridge] ${label} server messages: ${Array.from(errors).slice(0, 10).join('; ')}`);
   }
@@ -794,7 +879,8 @@ async function runQueuedSyncs() {
         device_punches: r.sent,
         imported: r.imported,
         skipped: r.skipped,
-        message: `Device punches ${r.sent}: ${r.imported} new, ${r.skipped} already in HR or rejected.`,
+        unrostered: r.unrostered || 0,
+        message: `Device punches ${r.sent}: ${r.imported} new, ${r.skipped} already in HR or rejected, ${r.unrostered || 0} kept (no roster).`,
         errors: r.errors.slice(0, 50).map((e) => String(e).slice(0, 500)),
       });
     } catch (e) {
@@ -814,7 +900,9 @@ async function reportUsers(fromDay, toDay) {
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    for (const ev of await fetchDeviceEvents(day, next, 200)) {
+    const dayEvents = await readRange(day, next, 300);
+    if (dayEvents.truncated) console.error(`[bridge] ${dayEvents.truncated}`);
+    for (const ev of dayEvents) {
       const mapped = mapEvent(ev);
       if (!mapped) continue;
       const u = users.get(mapped.employeeNo) || { name: '', punches: 0, days: new Set() };
@@ -932,7 +1020,11 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  console.error('[bridge] fatal:', e.message || e);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((e) => {
+    console.error('[bridge] fatal:', e.message || e);
+    process.exit(1);
+  });
+}
+
+module.exports = { fetchDeviceEvents, readRange };
