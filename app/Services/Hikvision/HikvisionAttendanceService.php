@@ -348,7 +348,7 @@ class HikvisionAttendanceService
         ], $fields));
     }
 
-    /** Update an open unrostered or error row for this serial. Does not insert. */
+    /** Update the open row for this serial and event time. A recycled serial at another time is a different punch. */
     private function closeOpenEvent(HikvisionDevice $device, array $parsed, Carbon $eventAt, string $source, array $fields): ?HikvisionEventLog
     {
         if (empty($parsed['serial_no'])) {
@@ -358,6 +358,7 @@ class HikvisionAttendanceService
         $existing = HikvisionEventLog::query()
             ->where('device_id', $device->id)
             ->where('serial_no', $parsed['serial_no'])
+            ->where('event_time', $eventAt)
             ->whereIn('status', ['error', HikvisionEventLog::STATUS_UNROSTERED])
             ->first();
         if (!$existing) {
