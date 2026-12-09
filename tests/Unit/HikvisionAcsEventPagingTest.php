@@ -139,6 +139,24 @@ class HikvisionAcsEventPagingTest extends TestCase
         $this->assertSame(strtotime('2026-03-06T08:00:00+05:30'), strtotime((string) $result['resume_at']));
     }
 
+    public function test_capped_catch_all_resumes_at_duplicate_rows_already_seen(): void
+    {
+        config(['hikvision.acs_event_max_pages' => 1]);
+        $positions = [];
+        $startTimes = [];
+        $this->fakeAcsEvent($positions, $startTimes, 'catch-all-dup');
+
+        $result = $this->client()->fetchAllAccessEvents(
+            $this->device(),
+            Carbon::parse('2026-03-01')->startOfDay(),
+            Carbon::parse('2026-03-30')->endOfDay(),
+        );
+
+        $this->assertTrue($result['truncated']);
+        $this->assertCount(1, $result['events']);
+        $this->assertSame(strtotime('2026-03-10T08:00:00+05:30'), strtotime((string) $result['resume_at']));
+    }
+
     private function client(): HikvisionIsapiClient
     {
         return new HikvisionIsapiClient();
@@ -177,6 +195,19 @@ class HikvisionAcsEventPagingTest extends TestCase
             $major = (int) ($cond['major'] ?? -1);
             $minor = (int) ($cond['minor'] ?? -1);
             $position = (int) ($cond['searchResultPosition'] ?? 0);
+
+            if ($mode === 'catch-all-dup') {
+                if ($major === 5 && $minor === 38) {
+                    return $this->acsPage('2026-03-10T08:00:00+05:30', 42, 'OK');
+                }
+                if ($major === 0 && $minor === 0) {
+                    $positions[] = $position;
+
+                    return $this->acsPage('2026-03-10T08:00:00+05:30', 42, 'MORE');
+                }
+
+                return $this->acsPage(null, 0, 'NO MATCH');
+            }
 
             if ($mode === 'mixed-cap') {
                 if ($major === 5 && $minor === 75) {

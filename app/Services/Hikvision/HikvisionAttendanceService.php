@@ -102,7 +102,8 @@ class HikvisionAttendanceService
         if ($truncated && $resumeAt) {
             $cursor = $resumeAt;
         } elseif ($truncated) {
-            $cursor = $device->last_sync_at ?? now();
+            // Do not jump the cursor to now. That would skip the unread tail on the next sync.
+            $cursor = $device->last_sync_at;
         } else {
             $cursor = now();
         }

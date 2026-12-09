@@ -165,6 +165,12 @@ class HikvisionIsapiClient
                     if (!is_array($ev)) {
                         continue;
                     }
+                    // Count this page's newest time even when an earlier query already stored the row.
+                    // The catch-all repeats those punches; skipping them left resume_at empty.
+                    $ts = strtotime((string) ($ev['time'] ?? $ev['dateTime'] ?? '')) ?: 0;
+                    if ($ts > (int) $queryNewest) {
+                        $queryNewest = $ts;
+                    }
                     $key = ($ev['serialNo'] ?? 'x') . '|' . ($ev['time'] ?? $ev['dateTime'] ?? '') . '|'
                         . ($ev['employeeNoString'] ?? $ev['employeeNo'] ?? '');
                     if (isset($seen[$key])) {
@@ -172,10 +178,6 @@ class HikvisionIsapiClient
                     }
                     $seen[$key] = true;
                     $events[] = $ev;
-                    $ts = strtotime((string) ($ev['time'] ?? $ev['dateTime'] ?? '')) ?: 0;
-                    if ($ts > (int) $queryNewest) {
-                        $queryNewest = $ts;
-                    }
                 }
 
                 $reported = (int) ($result['num_of_matches'] ?? 0);
