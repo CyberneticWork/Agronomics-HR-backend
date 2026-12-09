@@ -14,10 +14,50 @@ const positions = [];
 const startTimes = [];
 let mode = 'more';
 
+function acsPage(time, serialNo, status) {
+  const row = time
+    ? [{ serialNo, time, employeeNoString: '1000', major: 5, minor: 38 }]
+    : [];
+  return {
+    status: 200,
+    body: JSON.stringify({
+      AcsEvent: {
+        numOfMatches: row.length,
+        totalMatches: 0,
+        responseStatusStrg: status,
+        InfoList: row,
+      },
+    }),
+  };
+}
+
 function pageBody(cond) {
   const position = Number(cond.searchResultPosition || 0);
   const major = Number(cond.major);
   const minor = Number(cond.minor);
+  if (mode === 'mixed-cap') {
+    if (major === 5 && minor === 75) {
+      return acsPage('2026-03-30T08:00:00+05:30', 9001, 'OK');
+    }
+    if (major !== 5 || minor !== 38) {
+      return acsPage(null, 0, 'NO MATCH');
+    }
+    const day = position === 0 ? 5 : 6;
+    return acsPage(`2026-03-${String(day).padStart(2, '0')}T08:00:00+05:30`, 3800 + position, 'MORE');
+  }
+
+  if (mode === 'continue-day') {
+    if (major !== 5 || minor !== 38) {
+      return acsPage(null, 0, 'NO MATCH');
+    }
+    const start = Date.parse(cond.startTime || '');
+    const late = Date.parse('2026-03-01T10:00:00+05:30');
+    if (Number.isNaN(start) || start < late) {
+      return acsPage('2026-03-01T10:00:00+05:30', 1, 'MORE');
+    }
+    return acsPage('2026-03-01T18:00:00+05:30', 2, 'OK');
+  }
+
   if (major !== 5 || minor !== 38) {
     return {
       status: 200,
@@ -134,7 +174,7 @@ http.request = function request(options, callback) {
   return req;
 };
 
-const { fetchDeviceEvents } = require('./bridge.js');
+const { fetchDeviceEvents, readRange } = require('./bridge.js');
 
 function assertMonth(events) {
   const days = new Set(events.map((ev) => String(ev.time).slice(0, 10)));
@@ -199,5 +239,31 @@ test('AcsEvent paging', async (t) => {
     assert.equal(positions.length, 300);
     assert.equal(Math.max(...positions), 299);
     assert.ok(!positions.includes(300));
+  });
+
+  await t.test('resume time is the capped query, not a later event type', async () => {
+    mode = 'mixed-cap';
+    positions.length = 0;
+    startTimes.length = 0;
+    const events = await fetchDeviceEvents(new Date(2026, 2, 1, 0, 0, 0), new Date(2026, 2, 30, 23, 59, 59), 2);
+    const times = events.map((ev) => Date.parse(ev.time));
+    assert.ok(times.includes(Date.parse('2026-03-06T08:00:00+05:30')));
+    assert.ok(times.includes(Date.parse('2026-03-30T08:00:00+05:30')));
+    assert.equal(events.resumeAt.getTime(), Date.parse('2026-03-06T08:00:00+05:30'));
+  });
+
+  await t.test('a truncated day keeps reading from the last punch instead of stopping', async () => {
+    mode = 'continue-day';
+    positions.length = 0;
+    startTimes.length = 0;
+    const from = new Date('2026-03-01T00:00:00+05:30');
+    const to = new Date('2026-03-02T00:00:00+05:30');
+    const events = await readRange(from, to, 1);
+    const times = events.map((ev) => Date.parse(ev.time)).sort((a, b) => a - b);
+    assert.deepEqual(times, [
+      Date.parse('2026-03-01T10:00:00+05:30'),
+      Date.parse('2026-03-01T18:00:00+05:30'),
+    ]);
+    assert.equal(events.truncated, undefined);
   });
 });

@@ -535,8 +535,12 @@ async function fetchDeviceEvents(from, to, maxPages = 300) {
   let sawSuccessfulPage = false;
   let firstPageError = null;
   let truncatedNote = null;
+  // Earliest last-read time among queries that hit the cap. A later query must not move the cursor past it.
+  let resumeAtMs = null;
   for (const q of queries) {
     let position = 0;
+    let queryNewest = 0;
+    let queryTruncated = false;
     for (let page = 0; page < maxPages; page += 1) {
       const searchBody = JSON.stringify({
         AcsEventCond: {
@@ -571,6 +575,8 @@ async function fetchDeviceEvents(from, to, maxPages = 300) {
       for (const ev of rows) {
         const key = `${ev.serialNo ?? 'x'}|${ev.time || ev.dateTime || ''}|${ev.employeeNoString || ev.employeeNo || ''}`;
         bySerial.set(key, ev);
+        const t = Date.parse(ev.time || ev.dateTime || ev.eventTime || '');
+        if (!Number.isNaN(t) && t > queryNewest) queryNewest = t;
       }
       const reported = Number(acs.numOfMatches);
       // numOfMatches 0 with a non-empty list still means those rows were returned.
@@ -586,16 +592,21 @@ async function fetchDeviceEvents(from, to, maxPages = 300) {
         const note = `AcsEvent major=${q.major} minor=${q.minor} returned MORE but no rows to advance`;
         console.error(`[bridge] ${note}`);
         truncatedNote = truncatedNote || note;
+        queryTruncated = true;
         break;
       }
       position += num;
-      // Keep punches already read and let later days run. The caller resumes from the newest event.
+      // Keep punches already read. Resume from this query's last punch, not a later query's.
       if (page + 1 >= maxPages) {
         const note = `AcsEvent major=${q.major} minor=${q.minor} hit the ${maxPages}-page limit while the device still has more events`;
         console.error(`[bridge] ${note}`);
         truncatedNote = truncatedNote || note;
+        queryTruncated = true;
         break;
       }
+    }
+    if (queryTruncated && queryNewest && (resumeAtMs == null || queryNewest < resumeAtMs)) {
+      resumeAtMs = queryNewest;
     }
   }
   if (!sawSuccessfulPage && firstPageError) {
@@ -603,6 +614,34 @@ async function fetchDeviceEvents(from, to, maxPages = 300) {
   }
   const events = Array.from(bySerial.values());
   if (truncatedNote) events.truncated = truncatedNote;
+  if (resumeAtMs) events.resumeAt = new Date(resumeAtMs);
+  return events;
+}
+
+/** Keeps reading a window whose fetch hit the page cap, starting again at that query's last punch. */
+async function readRange(from, to, maxPages = 300) {
+  const byKey = new Map();
+  let windowFrom = new Date(from.getTime());
+  let note = null;
+  const endMs = to.getTime();
+  for (let pass = 0; pass < 50; pass += 1) {
+    if (windowFrom.getTime() >= endMs) break;
+    const batch = await fetchDeviceEvents(windowFrom, to, maxPages);
+    for (const ev of batch) {
+      const key = `${ev.serialNo ?? 'x'}|${ev.time || ev.dateTime || ''}|${ev.employeeNoString || ev.employeeNo || ''}`;
+      byKey.set(key, ev);
+    }
+    if (!batch.truncated) {
+      note = null;
+      break;
+    }
+    note = batch.truncated;
+    const nextMs = batch.resumeAt ? batch.resumeAt.getTime() : 0;
+    if (!nextMs || nextMs <= windowFrom.getTime() || nextMs >= endMs) break;
+    windowFrom = new Date(nextMs);
+  }
+  const events = Array.from(byKey.values());
+  if (note) events.truncated = note;
   return events;
 }
 
@@ -719,15 +758,6 @@ async function postEvents(rawEvents, postedKeys, force = false) {
   return summary;
 }
 
-function newestEventDate(events) {
-  let latest = 0;
-  for (const ev of events) {
-    const t = Date.parse(ev.time || ev.dateTime || ev.eventTime || '');
-    if (!Number.isNaN(t) && t > latest) latest = t;
-  }
-  return latest ? new Date(latest) : null;
-}
-
 async function tick() {
   assertConfigured();
   const state = loadState();
@@ -745,8 +775,8 @@ async function tick() {
   if (rawEvents.truncated) {
     console.error(`[bridge] ${rawEvents.truncated}`);
   }
-  // Oldest-first and cut off: resume at the newest punch we actually held, not at now.
-  const cursor = rawEvents.truncated ? newestEventDate(rawEvents) || new Date() : new Date();
+  // Resume at the capped query's last punch, not the newest punch from a different event type.
+  const cursor = rawEvents.truncated && rawEvents.resumeAt ? rawEvents.resumeAt : new Date();
   saveState({ lastSyncAt: cursor.toISOString(), postedKeys: Array.from(postedKeys).slice(-5000) });
   if (!r.sent) {
     console.log(`[bridge] No new punches (raw events: ${r.raw})`);
@@ -776,7 +806,7 @@ async function syncDays(fromDay, toDay, label, force) {
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    const dayEvents = await fetchDeviceEvents(day, next, 300);
+    const dayEvents = await readRange(day, next, 300);
     if (dayEvents.truncated) errors.add(dayEvents.truncated);
     const r = await postEvents(dayEvents, postedKeys, force);
     if (r.raw || force) {
@@ -865,7 +895,7 @@ async function reportUsers(fromDay, toDay) {
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    const dayEvents = await fetchDeviceEvents(day, next, 300);
+    const dayEvents = await readRange(day, next, 300);
     if (dayEvents.truncated) console.error(`[bridge] ${dayEvents.truncated}`);
     for (const ev of dayEvents) {
       const mapped = mapEvent(ev);
@@ -992,4 +1022,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { fetchDeviceEvents };
+module.exports = { fetchDeviceEvents, readRange };

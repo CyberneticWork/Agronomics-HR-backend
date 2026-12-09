@@ -119,6 +119,26 @@ class HikvisionAcsEventPagingTest extends TestCase
         $this->assertNotContains(300, $positions);
     }
 
+    public function test_resume_time_is_the_capped_query_not_a_later_event_type(): void
+    {
+        config(['hikvision.acs_event_max_pages' => 2]);
+        $positions = [];
+        $startTimes = [];
+        $this->fakeAcsEvent($positions, $startTimes, 'mixed-cap');
+
+        $result = $this->client()->fetchAllAccessEvents(
+            $this->device(),
+            Carbon::parse('2026-03-01')->startOfDay(),
+            Carbon::parse('2026-03-30')->endOfDay(),
+        );
+
+        $days = $this->eventDays($result['events']);
+        $this->assertArrayHasKey('2026-03-06', $days);
+        $this->assertArrayHasKey('2026-03-30', $days);
+        $this->assertTrue($result['truncated']);
+        $this->assertSame(strtotime('2026-03-06T08:00:00+05:30'), strtotime((string) $result['resume_at']));
+    }
+
     private function client(): HikvisionIsapiClient
     {
         return new HikvisionIsapiClient();
@@ -157,6 +177,19 @@ class HikvisionAcsEventPagingTest extends TestCase
             $major = (int) ($cond['major'] ?? -1);
             $minor = (int) ($cond['minor'] ?? -1);
             $position = (int) ($cond['searchResultPosition'] ?? 0);
+
+            if ($mode === 'mixed-cap') {
+                if ($major === 5 && $minor === 75) {
+                    return $this->acsPage('2026-03-30T08:00:00+05:30', 9001, 'OK');
+                }
+                if ($major !== 5 || $minor !== 38) {
+                    return $this->acsPage(null, 0, 'NO MATCH');
+                }
+                $positions[] = $position;
+                $day = $position === 0 ? 5 : 6;
+
+                return $this->acsPage(sprintf('2026-03-%02dT08:00:00+05:30', $day), 3800 + $position, 'MORE');
+            }
 
             if ($major !== 5 || $minor !== 38) {
                 return Http::response([
@@ -230,6 +263,26 @@ class HikvisionAcsEventPagingTest extends TestCase
                 ],
             ]);
         });
+    }
+
+    private function acsPage(?string $time, int $serialNo, string $status)
+    {
+        $rows = $time === null ? [] : [[
+            'serialNo' => $serialNo,
+            'time' => $time,
+            'employeeNoString' => '1000',
+            'major' => 5,
+            'minor' => 38,
+        ]];
+
+        return Http::response([
+            'AcsEvent' => [
+                'numOfMatches' => count($rows),
+                'totalMatches' => 0,
+                'responseStatusStrg' => $status,
+                'InfoList' => $rows,
+            ],
+        ]);
     }
 
     private function assertMonthDaysPresent(array $events): void

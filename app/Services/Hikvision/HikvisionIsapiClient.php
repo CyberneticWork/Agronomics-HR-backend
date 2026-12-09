@@ -129,11 +129,16 @@ class HikvisionIsapiClient
         $incomplete = false;
         $truncated = false;
         $sawSuccessfulPage = false;
+        // Earliest "last punch read" among queries that hit the cap. A later query must not move the cursor past this.
+        $resumeAt = null;
+        $maxPages = max(1, (int) config('hikvision.acs_event_max_pages', 300));
 
         foreach ($queries as $q) {
             $position = 0;
+            $queryNewest = null;
+            $queryTruncated = false;
             // 30 rows per page; 300 pages = 9,000 events per event type (was 600 — long ranges lost later dates).
-            for ($page = 0; $page < 300; $page++) {
+            for ($page = 0; $page < $maxPages; $page++) {
                 $result = $this->fetchAccessEvents(
                     $device,
                     $startTime,
@@ -167,6 +172,10 @@ class HikvisionIsapiClient
                     }
                     $seen[$key] = true;
                     $events[] = $ev;
+                    $ts = strtotime((string) ($ev['time'] ?? $ev['dateTime'] ?? '')) ?: 0;
+                    if ($ts > (int) $queryNewest) {
+                        $queryNewest = $ts;
+                    }
                 }
 
                 $reported = (int) ($result['num_of_matches'] ?? 0);
@@ -184,15 +193,21 @@ class HikvisionIsapiClient
                 }
                 if ($num < 1) {
                     $errors[] = 'AcsEvent returned MORE but no rows to advance';
-                    $truncated = true;
+                    $queryTruncated = true;
                     break;
                 }
                 $position += $num;
-                // Keep the punches already read. Stop this query and let the caller continue from the newest one.
-                if ($page + 1 >= 300) {
+                // Keep the punches already read. Resume from this query's last punch, not a later query's.
+                if ($page + 1 >= $maxPages) {
                     $errors[] = 'AcsEvent page limit reached before the device finished the range';
-                    $truncated = true;
+                    $queryTruncated = true;
                     break;
+                }
+            }
+            if ($queryTruncated) {
+                $truncated = true;
+                if ($queryNewest && ($resumeAt === null || $queryNewest < $resumeAt)) {
+                    $resumeAt = $queryNewest;
                 }
             }
         }
@@ -214,6 +229,7 @@ class HikvisionIsapiClient
             'events' => $events,
             'raw_events' => count($events),
             'truncated' => $truncated,
+            'resume_at' => $resumeAt ? Carbon::createFromTimestamp($resumeAt)->toIso8601String() : null,
             'errors' => $uniqueErrors,
             'message' => ($failed || $truncated) ? implode('; ', array_slice($uniqueErrors, 0, 3)) : null,
         ];

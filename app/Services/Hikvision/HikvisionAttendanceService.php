@@ -96,9 +96,16 @@ class HikvisionAttendanceService
             $msg .= ' The device still had more events when the page limit was reached; the next sync continues from the last punch read.';
         }
 
-        // A truncated pull is oldest-first. Moving the cursor to now would skip the unread tail,
-        // and failing the pull would leave these punches unstored and retry the same window.
-        $cursor = ($truncated && $newestEventAt) ? $newestEventAt : now();
+        // Resume at the capped query's last punch. The newest punch overall can belong to a
+        // different event type and would skip the unread tail of the query that hit the cap.
+        $resumeAt = !empty($pull['resume_at']) ? Carbon::parse($pull['resume_at']) : null;
+        if ($truncated && $resumeAt) {
+            $cursor = $resumeAt;
+        } elseif ($truncated) {
+            $cursor = $device->last_sync_at ?? now();
+        } else {
+            $cursor = now();
+        }
 
         $device->update([
             'last_sync_at' => $cursor,
