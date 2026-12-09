@@ -779,7 +779,10 @@ async function tick() {
     console.error(`[bridge] ${rawEvents.truncated}`);
   }
   // Resume at the capped query's last punch, not the newest punch from a different event type.
-  const cursor = rawEvents.truncated && rawEvents.resumeAt ? rawEvents.resumeAt : new Date();
+  // A truncated read with no resume time must not jump the cursor to now; that skips the unread tail.
+  const cursor = rawEvents.truncated
+    ? (rawEvents.resumeAt || (state.lastSyncAt ? new Date(state.lastSyncAt) : from))
+    : new Date();
   saveState({ lastSyncAt: cursor.toISOString(), postedKeys: Array.from(postedKeys).slice(-5000) });
   if (!r.sent) {
     console.log(`[bridge] No new punches (raw events: ${r.raw})`);
