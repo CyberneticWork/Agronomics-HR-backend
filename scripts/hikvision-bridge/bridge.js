@@ -534,6 +534,7 @@ async function fetchDeviceEvents(from, to, maxPages = 300) {
   const bySerial = new Map();
   let sawSuccessfulPage = false;
   let firstPageError = null;
+  let truncatedNote = null;
   for (const q of queries) {
     let position = 0;
     for (let page = 0; page < maxPages; page += 1) {
@@ -582,21 +583,27 @@ async function fetchDeviceEvents(from, to, maxPages = 300) {
       const hasMore = status === 'MORE' || (total > 0 && position + num < total);
       if (!hasMore) break;
       if (num < 1) {
-        throw new Error(`AcsEvent major=${q.major} minor=${q.minor} returned MORE but no rows to advance`);
+        const note = `AcsEvent major=${q.major} minor=${q.minor} returned MORE but no rows to advance`;
+        console.error(`[bridge] ${note}`);
+        truncatedNote = truncatedNote || note;
+        break;
       }
       position += num;
-      // Leaving the safety cap while the device still has rows must not look like a finished sync.
+      // Keep punches already read and let later days run. The caller resumes from the newest event.
       if (page + 1 >= maxPages) {
-        throw new Error(
-          `AcsEvent major=${q.major} minor=${q.minor} hit the ${maxPages}-page limit while the device still has more events`,
-        );
+        const note = `AcsEvent major=${q.major} minor=${q.minor} hit the ${maxPages}-page limit while the device still has more events`;
+        console.error(`[bridge] ${note}`);
+        truncatedNote = truncatedNote || note;
+        break;
       }
     }
   }
   if (!sawSuccessfulPage && firstPageError) {
     throw firstPageError;
   }
-  return Array.from(bySerial.values());
+  const events = Array.from(bySerial.values());
+  if (truncatedNote) events.truncated = truncatedNote;
+  return events;
 }
 
 function mapEvent(ev) {
@@ -712,6 +719,15 @@ async function postEvents(rawEvents, postedKeys, force = false) {
   return summary;
 }
 
+function newestEventDate(events) {
+  let latest = 0;
+  for (const ev of events) {
+    const t = Date.parse(ev.time || ev.dateTime || ev.eventTime || '');
+    if (!Number.isNaN(t) && t > latest) latest = t;
+  }
+  return latest ? new Date(latest) : null;
+}
+
 async function tick() {
   assertConfigured();
   const state = loadState();
@@ -726,7 +742,12 @@ async function tick() {
 
   const rawEvents = await fetchDeviceEvents(from, to);
   const r = await postEvents(rawEvents, postedKeys);
-  saveState({ lastSyncAt: new Date().toISOString(), postedKeys: Array.from(postedKeys).slice(-5000) });
+  if (rawEvents.truncated) {
+    console.error(`[bridge] ${rawEvents.truncated}`);
+  }
+  // Oldest-first and cut off: resume at the newest punch we actually held, not at now.
+  const cursor = rawEvents.truncated ? newestEventDate(rawEvents) || new Date() : new Date();
+  saveState({ lastSyncAt: cursor.toISOString(), postedKeys: Array.from(postedKeys).slice(-5000) });
   if (!r.sent) {
     console.log(`[bridge] No new punches (raw events: ${r.raw})`);
     return;
@@ -755,7 +776,9 @@ async function syncDays(fromDay, toDay, label, force) {
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    const r = await postEvents(await fetchDeviceEvents(day, next, 300), postedKeys, force);
+    const dayEvents = await fetchDeviceEvents(day, next, 300);
+    if (dayEvents.truncated) errors.add(dayEvents.truncated);
+    const r = await postEvents(dayEvents, postedKeys, force);
     if (r.raw || force) {
       console.log(`[bridge] ${label} ${ymd(day)}: device punches ${r.raw}, sent ${r.sent}, imported ${r.imported}, already in HR/skipped ${r.skipped}`);
     }
@@ -842,7 +865,9 @@ async function reportUsers(fromDay, toDay) {
   const last = new Date(toDay.getFullYear(), toDay.getMonth(), toDay.getDate());
   while (day <= last) {
     const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    for (const ev of await fetchDeviceEvents(day, next, 300)) {
+    const dayEvents = await fetchDeviceEvents(day, next, 300);
+    if (dayEvents.truncated) console.error(`[bridge] ${dayEvents.truncated}`);
+    for (const ev of dayEvents) {
       const mapped = mapEvent(ev);
       if (!mapped) continue;
       const u = users.get(mapped.employeeNo) || { name: '', punches: 0, days: new Set() };

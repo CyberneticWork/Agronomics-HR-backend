@@ -189,14 +189,13 @@ test('AcsEvent paging', async (t) => {
     assert.deepEqual(positions, expected);
   });
 
-  await t.test('page limit fails when the device still has more', async () => {
+  await t.test('page limit keeps punches already read and reports that more remain', async () => {
     mode = 'capped';
     positions.length = 0;
     startTimes.length = 0;
-    await assert.rejects(
-      () => fetchDeviceEvents(new Date(2026, 2, 1, 0, 0, 0), new Date(2026, 2, 30, 23, 59, 59)),
-      /page limit/i,
-    );
+    const events = await fetchDeviceEvents(new Date(2026, 2, 1, 0, 0, 0), new Date(2026, 2, 30, 23, 59, 59));
+    assert.equal(events.length, 300);
+    assert.match(String(events.truncated), /page limit/i);
     assert.equal(positions.length, 300);
     assert.equal(Math.max(...positions), 299);
     assert.ok(!positions.includes(300));

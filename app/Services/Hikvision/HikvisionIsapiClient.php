@@ -127,6 +127,7 @@ class HikvisionIsapiClient
         $seen = [];
         $errors = [];
         $incomplete = false;
+        $truncated = false;
         $sawSuccessfulPage = false;
 
         foreach ($queries as $q) {
@@ -183,14 +184,15 @@ class HikvisionIsapiClient
                 }
                 if ($num < 1) {
                     $errors[] = 'AcsEvent returned MORE but no rows to advance';
-                    $incomplete = true;
+                    $truncated = true;
                     break;
                 }
                 $position += $num;
-                // Leaving the safety cap while the device still has rows must not look like a finished sync.
+                // Keep the punches already read. Stop this query and let the caller continue from the newest one.
                 if ($page + 1 >= 300) {
                     $errors[] = 'AcsEvent page limit reached before the device finished the range';
-                    $incomplete = true;
+                    $truncated = true;
+                    break;
                 }
             }
         }
@@ -211,8 +213,9 @@ class HikvisionIsapiClient
             'lan_mode' => true,
             'events' => $events,
             'raw_events' => count($events),
+            'truncated' => $truncated,
             'errors' => $uniqueErrors,
-            'message' => $failed ? implode('; ', array_slice($uniqueErrors, 0, 3)) : null,
+            'message' => ($failed || $truncated) ? implode('; ', array_slice($uniqueErrors, 0, 3)) : null,
         ];
     }
 

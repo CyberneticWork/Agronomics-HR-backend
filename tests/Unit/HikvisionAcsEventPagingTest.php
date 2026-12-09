@@ -97,7 +97,7 @@ class HikvisionAcsEventPagingTest extends TestCase
         $this->assertSame(range(0, 870, 30), $positions);
     }
 
-    public function test_page_limit_fails_when_the_device_still_has_more(): void
+    public function test_page_limit_keeps_punches_already_read_and_reports_more_remain(): void
     {
         $positions = [];
         $startTimes = [];
@@ -109,7 +109,9 @@ class HikvisionAcsEventPagingTest extends TestCase
             Carbon::parse('2026-03-30')->endOfDay(),
         );
 
-        $this->assertFalse($result['ok']);
+        $this->assertTrue($result['ok']);
+        $this->assertTrue($result['truncated']);
+        $this->assertCount(300, $result['events']);
         $this->assertStringContainsString('page limit', strtolower(implode(' ', $result['errors'])));
         $this->assertStringContainsString('page limit', strtolower((string) $result['message']));
         $this->assertCount(300, $positions);

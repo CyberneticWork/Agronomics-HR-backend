@@ -53,10 +53,16 @@ class HikvisionAttendanceService
 
         $imported = 0;
         $skipped = 0;
-        $errors = [];
+        $errors = array_values($pull['errors'] ?? []);
         $maxSerial = (int) ($device->last_serial_no ?? 0);
+        $newestEventAt = null;
 
         foreach ($pull['events'] as $rawEvent) {
+            $rawAt = strtotime((string) ($rawEvent['time'] ?? $rawEvent['dateTime'] ?? $rawEvent['eventTime'] ?? ''));
+            if ($rawAt && ($newestEventAt === null || $rawAt > $newestEventAt->getTimestamp())) {
+                $newestEventAt = Carbon::createFromTimestamp($rawAt);
+            }
+
             $parsed = $this->parser->parseAccessEvent($rawEvent);
             if (!$parsed) {
                 $skipped++;
@@ -80,16 +86,24 @@ class HikvisionAttendanceService
         }
 
         $rawCount = (int) ($pull['raw_events'] ?? count($pull['events']));
+        $truncated = !empty($pull['truncated']);
         $msg = $rawCount === 0
             ? 'Device connected, but no events in range. Put thumb again, wait 2–3 seconds, then Sync now.'
             : ($imported > 0
                 ? "Synced {$imported} new punch(es) ({$skipped} already imported)."
                 : "Found {$rawCount} event(s) on device — all already in Time Card. Put a new thumb, then Sync again.");
+        if ($truncated) {
+            $msg .= ' The device still had more events when the page limit was reached; the next sync continues from the last punch read.';
+        }
+
+        // A truncated pull is oldest-first. Moving the cursor to now would skip the unread tail,
+        // and failing the pull would leave these punches unstored and retry the same window.
+        $cursor = ($truncated && $newestEventAt) ? $newestEventAt : now();
 
         $device->update([
-            'last_sync_at' => now(),
+            'last_sync_at' => $cursor,
             'last_serial_no' => $maxSerial,
-            'last_event_at' => $imported > 0 ? now() : $device->last_event_at,
+            'last_event_at' => $imported > 0 ? ($newestEventAt ?? now()) : $device->last_event_at,
             'last_error' => ($imported === 0 && $rawCount === 0)
                 ? $msg
                 : (empty($errors) ? null : implode('; ', array_slice($errors, 0, 3))),
