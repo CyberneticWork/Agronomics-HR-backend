@@ -22,7 +22,7 @@ Same end result as Hikvision: each fingerprint punch creates a row on **Time Car
 5. On the K40 Pro:
    - Menu → **Comm.** → **Cloud Server** / **ADMS**
    - Enable domain name / cloud server
-   - Server address = the ADMS URL host path (e.g. `https://apispmhr.cyberneticde.site/iclock`)
+   - Server address = the ADMS URL host path (e.g. `https://apispmhr.insourceit.cc/iclock`)
    - Port = `443` (HTTPS) or `80` (HTTP)
    - Save / reboot if prompted
 6. Wait until the card shows **Online (handshake)**.

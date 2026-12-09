@@ -9,6 +9,7 @@ return [
 
     'allowed_origins_patterns' => [
         '#^https://([a-z0-9-]+\.)*cyberneticde\.site$#i',
+        '#^https://apispmhr\.insourceit\.cc$#i',
         '#^https://bdchrnew\.cyberneticde\.site$#i',
         '#^https://apibdchrnew\.cyberneticde\.site$#i',
         '#^https://hilburn\.cyberneticde\.site$#i',
